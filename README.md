@@ -79,8 +79,7 @@ python toy_servers/mutate_demo.py --undo # restore clean state
   deterministic core: `python test_core.py`.
 - `trust_store.db` - created on first run. Delete it to reset the baseline.
 
-## Known limitations (be upfront about these in the demo)
-
+## Known limitations
 - `test_core.py` covers basic smoke checks (hash determinism/change
   detection, one capability tag, one policy verdict) - it is not a full
   test suite and doesn't cover every rule or edge case.
