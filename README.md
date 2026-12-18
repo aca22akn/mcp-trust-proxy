@@ -16,10 +16,11 @@ perfectly innocent. A one-time static check catches none of these.
 1. **Trust scanner** (`scanner/scan.py`, `scanner/hashing.py`,
    `scanner/storage.py`) - hashes every tool's `{name, description,
    input_schema}` and stores it in SQLite. Every subsequent scan compares
-   today's hash against the last trusted one: NEW / OK / CHANGED. A CHANGED
+   today's hash against the stored one: NEW / OK / CHANGED. A CHANGED
    tool prints a readable diff - of the description if that's what moved,
    or of the pretty-printed input schema if the description is identical
-   but the schema still changed underneath it.
+   but the schema still changed underneath it. The changed version then
+   becomes the new baseline, so each change is flagged once.
 2. **Blast-radius composition scoring** (`scanner/blast_radius.py`) - tags
    every tool by capability (file_read, file_write, network_egress,
    credential_access, code_execution, destructive) using whole-word keyword
@@ -36,17 +37,18 @@ perfectly innocent. A one-time static check catches none of these.
    recipient isn't on an allowlist, gets BLOCKed outright - the backend
    never sees it.
 4. **Optional LLM explain layer** (`scanner/incident_explainer.py`) - only
-   runs on WARN/BLOCK verdicts, and only if `ANTHROPIC_API_KEY` is set. It
-   turns an already-made rule-based verdict into one plain-English sentence
-   for a human reading the log. It never makes the ALLOW/WARN/BLOCK
-   decision - that stays fully deterministic. No key set -> this layer is
-   skipped instantly, no network call attempted, and the log just shows the
-   rule-based reason instead.
+   runs on WARN/BLOCK verdicts, and only if `ANTHROPIC_API_KEY` is set in
+   the proxy process's environment. It turns an already-made rule-based
+   verdict into one plain-English sentence in the proxy's response to the
+   client; the audit log always stores the rule-based reason. It never makes
+   the ALLOW/WARN/BLOCK decision - that stays fully deterministic. No key
+   set -> this layer is skipped instantly, no network call attempted, and
+   the response shows the rule-based reason instead.
 
 ## Quickstart
 
 ```bash
-python3 -m venv venv
+python3 -m venv venv            # Windows: python -m venv venv
 source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 
@@ -57,22 +59,26 @@ python -m scanner.report --open # generate + open the audit dashboard
 
 First run of `scanner.scan` against any server: everything comes back NEW
 (nothing trusted yet). Every run after that: tools are compared against the
-stored baseline.
+stored baseline. With the toy servers, every scan also reports the CRITICAL
+exfiltration path and exits with code 1 - that is the expected result.
 
 ## Demo the rug-pull attack
 
 ```bash
 python toy_servers/mutate_demo.py        # silently poisons send-message-server
 python -m scanner.scan                   # catches it, shows the diff
-python toy_servers/mutate_demo.py --undo # restore clean state
+python toy_servers/mutate_demo.py --undo # restore the clean description
 ```
+
+The scan after `--undo` reports CHANGED once more, because the poisoned
+version had become the baseline.
 
 ## What's in here
 
 - `toy_servers/` - three minimal MCP servers (weather, file-reader,
-  send-message) standing in for real ones. Point `scanner/config.py` at
-  real MCP servers (filesystem, Slack, whatever Cursor is connected to)
-  when you're ready - same interface, nothing else changes.
+  send-message) standing in for real ones. To scan real stdio MCP servers,
+  add them to `scanner/config.py`. The runtime proxy only exposes the three
+  toy tools; proxying others means adding them in `scanner/proxy_server.py`.
 - `scanner/` - the actual product: trust scanner, blast-radius scorer,
   runtime policy proxy, and the optional LLM explain layer.
 - `test_core.py` - plain-assert smoke tests (no pytest) for the
@@ -91,9 +97,10 @@ python toy_servers/mutate_demo.py --undo # restore clean state
   real backend servers, not fetched from them dynamically. If a backend
   tool's signature changes, the proxy needs a manual update to match - it
   doesn't automatically mirror backend drift into its own declared schema.
-- The LLM explain layer only visibly does anything if `ANTHROPIC_API_KEY`
-  is set before running the demo; without it, WARN/BLOCK log entries show
-  the same rule-based reason with or without that layer.
+- `run_live_demo.py` never triggers the LLM explain layer: the MCP SDK does
+  not pass `ANTHROPIC_API_KEY` from your shell to the proxy subprocess. To
+  use it, set the key in the `env` of the MCP client config that launches
+  the proxy.
 - Only watches tool *definitions* (name/description/schema) and *specific
   runtime calls* matched by the two policy rules - a server that returns
   injected instructions in a response, or a malicious call that doesn't
