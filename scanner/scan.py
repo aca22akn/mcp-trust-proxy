@@ -2,14 +2,17 @@
 Run this to scan all configured MCP servers and report on trust drift.
 
     python -m scanner.scan
+    python -m scanner.scan --approve SERVER:TOOL   # accept a reviewed change
 
 First run against any given server/tool: everything is "NEW" - it gets
 hashed and stored as the trusted baseline.
 Every run after that: tools are compared against that baseline. If a
 tool's name/description/schema changed since you last trusted it, that's
-a CHANGED (rug pull candidate) and you get a readable diff.
+a CHANGED (rug pull candidate) and you get a readable diff. It stays
+CHANGED on every scan until you approve it or the tool changes back.
 """
 
+import argparse
 import asyncio
 import difflib
 import json
@@ -36,7 +39,7 @@ def describe_diff(old_desc: str, new_desc: str) -> str:
     return "\n".join(diff)
 
 
-async def scan_server(conn, server_cfg: dict) -> tuple[list[dict], list[dict]]:
+async def scan_server(conn, server_cfg: dict, approved=()) -> tuple[list[dict], list[dict]]:
     server_name = server_cfg["name"]
     findings = []
     try:
@@ -67,10 +70,12 @@ async def scan_server(conn, server_cfg: dict) -> tuple[list[dict], list[dict]]:
                 new_schema_pretty = json.dumps(tool["input_schema"], indent=2, sort_keys=True)
                 diff_text = ("(description unchanged; input_schema changed)\n"
                              + describe_diff(old_schema_pretty, new_schema_pretty))
-            record_new_or_changed(conn, server_name, tool["name"], schema_hash,
-                                   tool["description"], input_schema_json)
+            approve = f"{server_name}:{tool['name']}" in approved
+            if approve:
+                record_new_or_changed(conn, server_name, tool["name"], schema_hash,
+                                       tool["description"], input_schema_json)
             findings.append({
-                "status": "CHANGED",
+                "status": "APPROVED" if approve else "CHANGED",
                 "tool": tool["name"],
                 "detail": diff_text,
                 "first_trusted": baseline["first_seen"],
@@ -79,14 +84,14 @@ async def scan_server(conn, server_cfg: dict) -> tuple[list[dict], list[dict]]:
     return findings, tools
 
 
-async def main() -> int:
+async def main(approved=()) -> int:
     conn = get_conn()
     exit_code = 0
     all_tools: list[tuple[str, dict]] = []  # (server_name, tool) across every server
 
     for server_cfg in SERVERS:
         print(f"\n{BOLD}== {server_cfg['name']} =={RESET}")
-        findings, tools = await scan_server(conn, server_cfg)
+        findings, tools = await scan_server(conn, server_cfg, approved)
         all_tools.extend((server_cfg["name"], t) for t in tools)
 
         for f in findings:
@@ -98,6 +103,11 @@ async def main() -> int:
                 exit_code = 1
                 print(f"  {RED}{BOLD}CHANGED{RESET}   {f['tool']}  "
                       f"(trusted since {f['first_trusted']}) -- possible rug pull")
+                print(f"    {f['detail'].replace(chr(10), chr(10) + '    ')}")
+                print(f"    If this change is expected: python -m scanner.scan "
+                      f"--approve {server_cfg['name']}:{f['tool']}")
+            elif f["status"] == "APPROVED":
+                print(f"  {YELLOW}APPROVED{RESET}  {f['tool']}  (now trusted baseline)")
                 print(f"    {f['detail'].replace(chr(10), chr(10) + '    ')}")
             elif f["status"] == "UNREACHABLE":
                 exit_code = 1
@@ -130,4 +140,7 @@ async def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    parser = argparse.ArgumentParser(description="Scan MCP servers for tool drift.")
+    parser.add_argument("--approve", action="append", default=[], metavar="SERVER:TOOL",
+                        help="accept a changed tool as the new trusted baseline (repeatable)")
+    sys.exit(asyncio.run(main(parser.parse_args().approve)))

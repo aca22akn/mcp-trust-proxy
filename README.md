@@ -16,11 +16,11 @@ perfectly innocent. A one-time static check catches none of these.
 1. **Trust scanner** (`scanner/scan.py`, `scanner/hashing.py`,
    `scanner/storage.py`) - hashes every tool's `{name, description,
    input_schema}` and stores it in SQLite. Every subsequent scan compares
-   today's hash against the stored one: NEW / OK / CHANGED. A CHANGED
+   today's hash against the last trusted one: NEW / OK / CHANGED. A CHANGED
    tool prints a readable diff - of the description if that's what moved,
    or of the pretty-printed input schema if the description is identical
-   but the schema still changed underneath it. The changed version then
-   becomes the new baseline, so each change is flagged once.
+   but the schema still changed underneath it. It stays CHANGED on every
+   scan until you accept it with `--approve SERVER:TOOL`.
 2. **Blast-radius composition scoring** (`scanner/blast_radius.py`) - tags
    every tool by capability (file_read, file_write, network_egress,
    credential_access, code_execution, destructive) using whole-word keyword
@@ -66,12 +66,13 @@ exfiltration path and exits with code 1 - that is the expected result.
 
 ```bash
 python toy_servers/mutate_demo.py        # silently poisons send-message-server
-python -m scanner.scan                   # catches it, shows the diff
+python -m scanner.scan                   # catches it, shows the diff, every time
 python toy_servers/mutate_demo.py --undo # restore the clean description
 ```
 
-The scan after `--undo` reports CHANGED once more, because the poisoned
-version had become the baseline.
+The scan after `--undo` reports OK again, because the poisoned version was
+never trusted. To accept a change you have reviewed, run
+`python -m scanner.scan --approve send-message-server:send_message`.
 
 ## What's in here
 
@@ -87,7 +88,7 @@ version had become the baseline.
 
 ## Known limitations
 - `test_core.py` covers basic smoke checks (hash determinism/change
-  detection, one capability tag, one policy verdict) - it is not a full
+  detection, baseline approval, one capability tag, one policy verdict) - it is not a full
   test suite and doesn't cover every rule or edge case.
 - Blast-radius tagging and runtime policy checks are keyword/pattern-based
   (word-boundary regex), not semantic. They're fast, deterministic, and
